@@ -1,0 +1,167 @@
+import os
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# Library untuk pemrosesan citra digital
+from PIL import Image
+from skimage.color import rgb2gray
+from skimage.transform import resize
+from skimage.feature import local_binary_pattern, hog, graycomatrix, graycoprops
+
+# Library untuk Machine Learning
+from sklearn.model_selection import train_test_split
+from sklearn.svm import SVC
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import accuracy_score
+
+# ====================================================================
+# 1. KONFIGURASI PATH DAN PARAMETER
+# ====================================================================
+# Sesuaikan nama folder dengan yang ada di komputer kamu
+DATA_DIR = 'dtd_images'  
+KATEGORI = ['striped', 'woven', 'cracked']
+UKURAN_CITRA = (128, 128) # Semua gambar akan di-resize ke ukuran ini
+
+print("Mulai membaca dataset dan mengekstrak fitur...")
+
+# Wadah untuk menampung fitur dan label
+X_lbp, X_hog, X_glcm = [], [], []
+y_labels = []
+
+# ====================================================================
+# 2. PROSES EKSTRAKSI FITUR (LBP, HOG, GLCM)
+# ====================================================================
+for label_idx, kat in enumerate(KATEGORI):
+    folder_path = os.path.join(DATA_DIR, kat)
+    if not os.path.exists(folder_path):
+        print(f"Peringatan: Folder '{folder_path}' tidak ditemukan!")
+        continue
+        
+    daftar_gambar = [f for f in os.listdir(folder_path) if f.lower().endswith(('.png', '.jpg', '.jpeg'))]
+    print(f"Membaca kategori [{kat}]: ditemukan {len(daftar_gambar)} gambar.")
+    
+    for nama_file in daftar_gambar:
+        path_file = os.path.join(folder_path, nama_file)
+        try:
+            # a. Load gambar dan ubah ke Grayscale + Resize
+            img = Image.open(path_file).convert('RGB')
+            img_np = np.array(img)
+            img_resized = resize(img_np, UKURAN_CITRA, anti_aliasing=True)
+            gray = rgb2gray(img_resized)
+            
+            # --------------------------------------------------------
+            # METODE 1: Local Binary Pattern (LBP)
+            # --------------------------------------------------------
+            radius = 3
+            n_points = 8 * radius
+            
+            # Menggunakan format integer (0-255) sesuai rekomendasi library
+            gray_uint8_lbp = (gray * 255).astype(np.uint8)
+            lbp = local_binary_pattern(gray_uint8_lbp, n_points, radius, method='uniform')
+            
+            # Ubah matriks LBP menjadi histogram sebagai representasi fitur
+            n_bins = int(lbp.max() + 1)
+            hist_lbp, _ = np.histogram(lbp.ravel(), bins=n_bins, range=(0, n_bins), density=True)
+            
+            # --------------------------------------------------------
+            # METODE 2: Histogram of Oriented Gradients (HOG)
+            # --------------------------------------------------------
+            fitur_hog = hog(gray, orientations=8, pixels_per_cell=(16, 16),
+                            cells_per_block=(1, 1), visualize=False)
+            
+            # --------------------------------------------------------
+            # METODE 3: Gray-Level Co-occurrence Matrix (GLCM)
+            # --------------------------------------------------------
+            # GLCM membutuhkan input bilangan bulat (0-255)
+            gray_uint8 = (gray * 255).astype(np.uint8)
+            glcm = graycomatrix(gray_uint8, distances=[1, 3], 
+                                angles=[0, np.pi/4, np.pi/2, 3*np.pi/4], 
+                                levels=256, symmetric=True, normed=True)
+            # Ekstrak properti statistik dari matriks GLCM
+            contrast = graycoprops(glcm, 'contrast').ravel()
+            correlation = graycoprops(glcm, 'correlation').ravel()
+            energy = graycoprops(glcm, 'energy').ravel()
+            homogeneity = graycoprops(glcm, 'homogeneity').ravel()
+            fitur_glcm = np.concatenate([contrast, correlation, energy, homogeneity])
+            
+            # Simpan hasil ekstraksi ke masing-masing list
+            X_lbp.append(hist_lbp)
+            X_hog.append(fitur_hog)
+            X_glcm.append(fitur_glcm)
+            y_labels.append(label_idx)
+            
+        except Exception as e:
+            print(f"Gagal membaca file {nama_file}: {e}")
+
+# Ubah ke bentuk numpy array
+X_lbp = np.array(X_lbp)
+X_hog = np.array(X_hog)
+X_glcm = np.array(X_glcm)
+y_labels = np.array(y_labels)
+
+print("\n--- Selesai Ekstraksi Fitur ---")
+print(f"Total data sukses diekstrak: {len(y_labels)} sampel.")
+
+# ====================================================================
+# 3. PELATIHAN DAN KLASIFIKASI (SVM & RANDOM FOREST)
+# ====================================================================
+# Definisikan eksperimen yang akan dilakukan
+fitur_dict = {'LBP': X_lbp, 'HOG': X_hog, 'GLCM': X_glcm}
+classifier_dict = {
+    'SVM': SVC(kernel='rbf', C=1.0, random_state=42),
+    'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42)
+}
+
+rekap_akurasi = []
+
+# Lakukan loop untuk setiap kombinasi Fitur dan Classifier
+for nama_fitur, data_fitur in fitur_dict.items():
+    # Bagi data menjadi 80% Training dan 20% Testing
+    X_train, X_test, y_train, y_test = train_test_split(
+        data_fitur, y_labels, test_size=0.2, stratify=y_labels, random_state=42
+    )
+    
+    for nama_clf, clf in classifier_dict.items():
+        # Training Model
+        clf.fit(X_train, y_train)
+        # Prediksi Data Uji
+        y_pred = clf.predict(X_test)
+        # Hitung Akurasi
+        acc = accuracy_score(y_test, y_pred)
+        
+        rekap_akurasi.append({
+            'Fitur': nama_fitur,
+            'Classifier': nama_clf,
+            'Akurasi': acc
+        })
+
+# Tampilkan hasil rekap dalam bentuk tabel di terminal
+df_hasil = pd.DataFrame(rekap_akurasi)
+print("\n=== REKAPITULASI AKURASI KLASIFIKASI ===")
+print(df_hasil.to_string(index=False))
+
+# ====================================================================
+# 4. VISUALISASI PERBANDINGAN PERFORMA
+# ====================================================================
+# Mengatur data untuk grafik batang
+pivot_df = df_hasil.pivot(index='Fitur', columns='Classifier', values='Akurasi')
+
+# Membuat plot grafik batang
+ax = pivot_df.plot(kind='bar', figsize=(8, 5), width=0.35, color=['#1f77b4', '#ff7f0e'])
+plt.title('Perbandingan Akurasi Ekstraksi Fitur vs Classifier (Tekstur DTD)', fontsize=12, fontweight='bold')
+plt.xlabel('Metode Ekstraksi Fitur', fontsize=10)
+plt.ylabel('Akurasi (0 - 1.0)', fontsize=10)
+plt.xticks(rotation=0)
+plt.ylim(0, 1.1)
+plt.grid(axis='y', linestyle='--', alpha=0.7)
+
+# Menambahkan label nilai akurasi di atas setiap batang grafik
+for p in ax.patches:
+    ax.annotate(f"{p.get_height():.2f}", (p.get_x() + p.get_width() / 2., p.get_height() + 0.02),
+                ha='center', va='center', fontsize=9, fontweight='bold')
+
+plt.tight_layout()
+# Simpan visualisasi menjadi gambar file PNG
+plt.savefig('perbandingan_performa.png')
+print("\n[SUKSES] Grafik perbandingan performa disimpan dengan nama 'perbandingan_performa.png'")

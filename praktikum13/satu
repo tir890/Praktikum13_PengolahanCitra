@@ -1,0 +1,103 @@
+import numpy as np
+import pandas as pd
+from collections import Counter
+from sklearn.model_selection import KFold
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score
+
+# ==========================================
+# 1. IMPLEMENTASI KNN DARI NOL (SCRATCH)
+# ==========================================
+class KNNFromScratch:
+    def __init__(self, k=3):
+        self.k = k
+
+    def fit(self, X, y):
+        # Menyimpan data latih ke dalam memori
+        self.X_train = X
+        self.y_train = y
+
+    def predict(self, X_test):
+        # Melakukan prediksi untuk setiap baris data uji
+        predictions = [self._predict(x) for x in X_test]
+        return np.array(predictions)
+
+    def _predict(self, x):
+        # a. Hitung jarak Euclidean antara data uji (x) dengan semua data latih (X_train)
+        distances = [np.sqrt(np.sum((x - x_train) ** 2)) for x_train in self.X_train]
+        
+        # b. Cari indeks dari K tetangga dengan jarak paling dekat
+        k_indices = np.argsort(distances)[:self.k]
+        
+        # c. Ambil label/kelas dari K tetangga terdekat tersebut
+        k_nearest_labels = [self.y_train[i] for i in k_indices]
+        
+        # d. Voting mayoritas untuk menentukan kelas akhir
+        most_common = Counter(k_nearest_labels).most_common(1)
+        return most_common[0][0]
+
+
+# ==========================================
+# 2. MEMPERSIAPKAN DATASET IRIS
+# ==========================================
+# Membaca file dataset
+df = pd.read_csv('IRIS.csv')
+
+# Memisahkan fitur (X) dan target/label (y)
+X = df.drop(columns=['species']).values
+y = df['species'].values
+
+
+# ==========================================
+# 3. EVALUASI DENGAN 5-FOLD CROSS-VALIDATION
+# ==========================================
+# Daftar nilai K yang diminta di soal
+k_values = [1, 3, 5, 7, 10, 15]
+
+# Menyiapkan 5-Fold Cross Validation
+kf = KFold(n_splits=5, shuffle=True, random_state=42)
+
+# Tempat menyimpan rekapitulasi hasil akurasi
+rekap_hasil = []
+
+print("Memulai evaluasi Cross-Validation...")
+for k in k_values:
+    akurasi_scratch_per_fold = []
+    akurasi_sklearn_per_fold = []
+    
+    for indeks_latih, indeks_uji in kf.split(X):
+        # Membagi data menjadi data latih dan data uji untuk fold ini
+        X_train, X_test = X[indeks_latih], X[indeks_uji]
+        y_train, y_test = y[indeks_latih], y[indeks_uji]
+        
+        # --- Pengujian KNN Buatan Sendiri (Scratch) ---
+        knn_scratch = KNNFromScratch(k=k)
+        knn_scratch.fit(X_train, y_train)
+        prediksi_scratch = knn_scratch.predict(X_test)
+        acc_scratch = accuracy_score(y_test, prediksi_scratch)
+        akurasi_scratch_per_fold.append(acc_scratch)
+        
+        # --- Pengujian KNN bawaan Scikit-Learn ---
+        knn_sklearn = KNeighborsClassifier(n_neighbors=k)
+        knn_sklearn.fit(X_train, y_train)
+        prediksi_sklearn = knn_sklearn.predict(X_test)
+        acc_sklearn = accuracy_score(y_test, prediksi_sklearn)
+        akurasi_sklearn_per_fold.append(acc_sklearn)
+        
+    # Menghitung rata-rata akurasi dari kelima fold
+    rata_rata_scratch = np.mean(akurasi_scratch_per_fold)
+    rata_rata_sklearn = np.mean(akurasi_sklearn_per_fold)
+    
+    # Menyimpan hasil ke dalam list
+    rekap_hasil.append({
+        'Nilai K': k,
+        'Rata-rata Akurasi (Scratch)': rata_rata_scratch,
+        'Rata-rata Akurasi (Sklearn)': rata_rata_sklearn
+    })
+
+# ==========================================
+# 4. MENAMPILKAN TABEL PERBANDINGAN HASIL
+# ==========================================
+df_hasil = pd.DataFrame(rekap_hasil)
+print("\n=== TABEL EVALUASI DAN PERBANDINGAN AKURASI ===")
+print(df_hasil.to_string(index=False))

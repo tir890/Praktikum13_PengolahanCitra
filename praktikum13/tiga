@@ -1,0 +1,175 @@
+import os
+import time
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torchvision import datasets, transforms, models
+import matplotlib.pyplot as plt
+
+# ====================================================================
+# 1. KONFIGURASI PATH DAN PARAMETER
+# ====================================================================
+DATA_DIR = 'dataset_kustom'
+BATCH_SIZE = 32
+EPOCHS = 10
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+print(f"Menggunakan perangkat: {DEVICE}")
+print("Mempersiapkan transformasi dan membaca dataset kustom...")
+
+# Transformasi gambar standar untuk MobileNetV2 (Resize ke 224x224 & Normalisasi)
+transformasi = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+])
+
+# Membaca seluruh dataset dari folder kustom
+dataset_total = datasets.ImageFolder(root=DATA_DIR, transform=transformasi)
+class_names = dataset_total.classes
+num_classes = len(class_names)
+print(f"Kategori yang terdeteksi ({num_classes} kelas): {class_names}")
+
+# Membagi otomatis data: 80% Training, 20% Validation
+train_size = int(0.8 * len(dataset_total))
+val_size = len(dataset_total) - train_size
+dataset_train, dataset_val = torch.utils.data.random_split(dataset_total, [train_size, val_size])
+
+# Membuat Data Loader untuk proses batching
+train_loader = torch.utils.data.DataLoader(dataset_train, batch_size=BATCH_SIZE, shuffle=True)
+val_loader = torch.utils.data.DataLoader(dataset_val, batch_size=BATCH_SIZE, shuffle=False)
+
+
+# ====================================================================
+# 2. SKENARIO A: ARSITEKTUR CNN DARI NOL (SCRATCH)
+# ====================================================================
+class CNNDariNol(nn.Module):
+    def __init__(self, num_classes):
+        super(CNNDariNol, self).__init__()
+        self.fitur = nn.Sequential(
+            nn.Conv2d(3, 16, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2, 2),
+            
+            nn.Conv2d(16, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2, 2),
+            
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2, 2)
+        )
+        # Ukuran gambar setelah 3 kali MaxPool(2x2) dari 224x224 menjadi 28x28
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(64 * 28 * 28, 128),
+            nn.ReLU(),
+            nn.Linear(128, num_classes)
+        )
+
+    def forward(self, x):
+        return self.classifier(self.fitur(x))
+
+model_scratch = CNNDariNol(num_classes).to(DEVICE)
+
+
+# ====================================================================
+# 3. SKENARIO B: TRANSFER LEARNING (MOBILENET V2)
+# ====================================================================
+# Memanggil arsitektur MobileNetV2 dengan bobot pra-latih bawaan PyTorch
+model_tl = models.mobilenet_v2(weights=models.MobileNet_V2_Weights.DEFAULT)
+
+# Membekukan seluruh parameter/otak dasar MobileNetV2
+for param in model_tl.parameters():
+    param.requires_grad = False
+
+# Mengganti lapisan terakhir (classifier) agar outputnya sesuai jumlah kelas kustom kita
+fitur_in = model_tl.classifier[1].in_features
+model_tl.classifier = nn.Sequential(
+    nn.Dropout(0.2),
+    nn.Linear(fitur_in, num_classes)
+)
+model_tl = model_tl.to(DEVICE)
+
+
+# ====================================================================
+# 4. FUNGSI PELATIHAN (TRAINING LOOP)
+# ====================================================================
+def latih_model(model, nama_model):
+    print(f"\n--- Memulai Pelatihan {nama_model} ---")
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters() if nama_model == "CNN dari Nol" else model.classifier.parameters(), lr=0.001)
+    
+    riwayat_train_acc, riwayat_val_acc = [], []
+    
+    for epoch in range(EPOCHS):
+        # Tahap Training
+        model.train()
+        total_latih, benar_latih = 0, 0
+        for info_gambar, info_label in train_loader:
+            info_gambar, info_label = info_gambar.to(DEVICE), info_label.to(DEVICE)
+            optimizer.zero_grad()
+            outputs = model(info_gambar)
+            loss = criterion(outputs, info_label)
+            loss.backward()
+            optimizer.step()
+            
+            _, prediksi = torch.max(outputs, 1)
+            total_latih += info_label.size(0)
+            benar_latih += (prediksi == info_label).sum().item()
+            
+        acc_train = benar_latih / total_latih
+        riwayat_train_acc.append(acc_train)
+        
+        # Tahap Validasi
+        model.eval()
+        total_val, benar_val = 0, 0
+        with torch.no_grad():
+            for info_gambar, info_label in val_loader:
+                info_gambar, info_label = info_gambar.to(DEVICE), info_label.to(DEVICE)
+                outputs = model(info_gambar)
+                _, prediksi = torch.max(outputs, 1)
+                total_val += info_label.size(0)
+                benar_val += (prediksi == info_label).sum().item()
+                
+        acc_val = benar_val / total_val
+        riwayat_val_acc.append(acc_val)
+        
+        print(f"Epoch [{epoch+1}/{EPOCHS}] -> Train Acc: {acc_train:.4f} | Val Acc: {acc_val:.4f}")
+        
+    return riwayat_train_acc, riwayat_val_acc
+
+# Jalankan pelatihan untuk kedua skenario
+tren_scratch_train, tren_scratch_val = latih_model(model_scratch, "CNN dari Nol")
+tren_tl_train, tren_tl_val = latih_model(model_tl, "Transfer Learning (MobileNetV2)")
+
+
+# ====================================================================
+# 5. VISUALISASI DAN GRAFIK KOMPARASI PERFORMA
+# ====================================================================
+print("\nMembuat grafik komparasi performa...")
+plt.figure(figsize=(12, 5))
+
+# Grafik Training Accuracy
+plt.subplot(1, 2, 1)
+plt.plot(tren_scratch_train, label='CNN dari Nol (Train)', linestyle='--', color='blue')
+plt.plot(tren_tl_train, label='Transfer Learning (Train)', color='red')
+plt.title('Akurasi Pelatihan (Training)', fontsize=11, fontweight='bold')
+plt.xlabel('Epochs')
+plt.ylabel('Akurasi')
+plt.legend()
+plt.grid(True)
+
+# Grafik Validation Accuracy
+plt.subplot(1, 2, 2)
+plt.plot(tren_scratch_val, label='CNN dari Nol (Val)', linestyle='--', color='blue')
+plt.plot(tren_tl_val, label='Transfer Learning (Val)', color='red')
+plt.title('Akurasi Validasi (Validation)', fontsize=11, fontweight='bold')
+plt.xlabel('Epochs')
+plt.ylabel('Akurasi')
+plt.legend()
+plt.grid(True)
+
+plt.tight_layout()
+plt.savefig('perbandingan_transfer_learning.png')
+print("\n[SUKSES] Grafik perbandingan latihan disimpan dengan nama 'perbandingan_transfer_learning.png'")py 
