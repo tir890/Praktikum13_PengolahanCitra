@@ -1,5 +1,3 @@
-# Praktikum13_PengolahanCitra
-
 # Sumber dataset yang digunakan: 
 
 - https://www.robots.ox.ac.uk/~vgg/data/dtd/
